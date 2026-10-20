@@ -10,8 +10,10 @@ if ! xcrun --find actool >/dev/null 2>&1; then
     exit 1
 fi
 
-SIGNING_IDENTITY="${CODE_SIGN_IDENTITY:--}"
-if [[ -n "${NOTARYTOOL_PROFILE:-}" && "$SIGNING_IDENTITY" == "-" ]]; then
+# Pinned by SHA-1: "Apple Development: niki@tonsky.me", as in canyouhearme.
+# Check with `security find-identity -v -p codesigning`; renew yearly.
+SIGNING_IDENTITY="${CODE_SIGN_IDENTITY:-EC3D3B99F6AAEDC94732AF729463CB0FD237F648}"
+if [[ -n "${NOTARYTOOL_PROFILE:-}" && -z "${CODE_SIGN_IDENTITY:-}" ]]; then
     echo "Notarization requires CODE_SIGN_IDENTITY to identify a Developer ID Application certificate." >&2
     exit 1
 fi

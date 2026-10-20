@@ -45,4 +45,31 @@ fi
 run_install /bin/mv "$STAGING/Unquarantine.app" "$DESTINATION"
 INSTALLED=1
 echo "Installed $DESTINATION"
-echo "Quit any running copy, then open the installed app."
+
+# Quit every running copy, wherever it was launched from: the app exits on
+# start while another instance with its bundle ID is running.
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$DESTINATION/Contents/Info.plist")"
+PIDS="$(/usr/bin/osascript -l JavaScript -e '
+ObjC.import("AppKit")
+function run(argv) {
+    const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0])
+    const pids = []
+    for (let i = 0; i < apps.count; i++) {
+        const app = apps.objectAtIndex(i)
+        app.terminate
+        pids.push(app.processIdentifier)
+    }
+    return pids.join(" ")
+}' "$BUNDLE_ID")"
+for PID in $PIDS; do
+    for _ in {1..50}; do
+        kill -0 "$PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$PID" 2>/dev/null; then
+        echo "Running copy (pid $PID) did not quit; open $DESTINATION manually." >&2
+        exit 1
+    fi
+done
+/usr/bin/open "$DESTINATION"
+echo "Launched $DESTINATION"
