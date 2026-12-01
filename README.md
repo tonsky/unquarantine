@@ -17,16 +17,8 @@ Requires macOS 13 or later.
 
 1. Download [Unquarantine.zip](https://github.com/tonsky/unquarantine/releases/latest/download/Unquarantine.zip).
 2. Unzip.
-3. Ironically, remove the quarantine attribute by running:
-
-```sh
-xattr -dr com.apple.quarantine Unquarantine.app
-```
-
-4. Move the app to `/Applications`.
-5. Launch it.
-
-Hopefully, this is the last time you’ll have to unquarantine anything.
+3. Move to `/Applications`.
+4. Launch it.
 
 ## Attributions
 
