@@ -33,7 +33,10 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64]
+    outputs:
+      # File name of the zip, which is also the artifact name (see "Find zip").
+      zip: ${{ steps.zip.outputs.name }}
     # A newer push to the same branch supersedes a build in progress; tags always finish.
     concurrency:
       group: build-${{ github.ref }}
@@ -73,16 +76,23 @@ jobs:
           # ditto, not zip: zip drops extended attributes and breaks the signature.
           ditto -c -k --sequesterRsrc --keepParent build/Unquarantine.app "dist/Unquarantine-$VERSION.zip"
 
+      # The artifact is the zip itself (archive: false), so downloading it from the
+      # run page does not give a zip inside a zip. Such an artifact is named after
+      # its file, so later jobs find it through the job's `zip` output.
+      - name: Find zip
+        id: zip
+        run: echo "name=$(cd dist && ls *.zip)" >> "$GITHUB_OUTPUT"
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Unquarantine-${{ github.sha }}
-          path: dist/*.zip
+          path: dist/${{ steps.zip.outputs.name }}
+          archive: false
 
   nightly:
     needs: build
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     permissions:
       contents: write
     # One publish at a time, in order.
@@ -90,9 +100,12 @@ jobs:
       group: nightly
       cancel-in-progress: false
     steps:
+      # Self-hosted: the workspace persists between jobs, so drop zips left by earlier builds.
+      - run: rm -rf dist
+
       - uses: actions/download-artifact@v8
         with:
-          name: Unquarantine-${{ github.sha }}
+          name: ${{ needs.build.outputs.zip }}
           path: dist
 
       - name: Publish nightly
@@ -129,7 +142,7 @@ jobs:
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     permissions:
       contents: write
     steps:
@@ -139,7 +152,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: Unquarantine-${{ github.sha }}
+          name: ${{ needs.build.outputs.zip }}
           path: dist
 
       - name: Publish release
