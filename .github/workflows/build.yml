@@ -15,9 +15,9 @@ name: build
 #   attaches Unquarantine.zip to it and leaves its notes as written.
 #
 # Signing uses the pinned Apple Development certificate (the identity in
-# script/build.sh, same as canyouhearme, clocked, and sprocket), imported from
-# repository secrets MACOS_CERT_P12 (base64 of the .p12) and MACOS_CERT_PASSWORD.
-# No fallback: without them the build fails.
+# script/build.sh, same as canyouhearme, clocked, and sprocket), installed once
+# in the signing keychain of the self-hosted runner user on the Mac mini
+# (toolbox/ci-runner/install-signing.sh). No fallback: without it the build fails.
 
 on:
   push:
@@ -47,26 +47,15 @@ jobs:
           # git describe needs tags for the version stamp.
           fetch-depth: 0
 
-      # Standard Apple-certificate-on-CI dance, per GitHub's own guide:
-      # decode the .p12 secret into a fresh throwaway keychain that
-      # codesign is allowed to use without UI prompts.
-      - name: Import signing certificate
-        env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      # The signing certificate is installed once in the runner user's keychain
+      # on the Mac mini (toolbox/ci-runner/install-signing.sh). Keychains lock on
+      # reboot, so unlock it for each job. Every job sets the same search list,
+      # so parallel jobs don't interfere.
+      - name: Unlock signing keychain
         run: |
-          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
-          KEYCHAIN_PASSWORD="$(uuidgen)"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" \
-            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: \
-            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
-          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          KC="$HOME/Library/Keychains/signing.keychain-db"
+          security unlock-keychain -p "$(cat "$HOME/.signing-keychain-password")" "$KC"
+          security list-keychains -d user -s "$KC"
 
       - name: Build and package
         run: |
@@ -107,6 +96,8 @@ jobs:
         with:
           name: ${{ needs.build.outputs.zip }}
           path: dist
+          # The artifact is a .zip: keep it as is instead of unpacking it.
+          skip-decompress: true
 
       - name: Publish nightly
         env:
@@ -154,6 +145,8 @@ jobs:
         with:
           name: ${{ needs.build.outputs.zip }}
           path: dist
+          # The artifact is a .zip: keep it as is instead of unpacking it.
+          skip-decompress: true
 
       - name: Publish release
         env:
