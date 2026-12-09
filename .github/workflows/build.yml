@@ -1,0 +1,168 @@
+name: build
+
+# Every push builds the signed, universal app with ./script/build.sh, packages
+# it into a zip, and uploads it as an artifact. Then:
+#
+# - a push to main replaces the "nightly" pre-release: the nightly tag moves to
+#   that commit and its Unquarantine.zip is replaced, so
+#   https://github.com/tonsky/unquarantine/releases/download/nightly/Unquarantine.zip
+#   is always the latest build;
+# - a version tag (0.2 or 0.2.0) publishes a release of that version:
+#
+#     git tag 0.2.0 && git push origin 0.2.0
+#
+#   or, if the release was created in the GitHub UI (which pushes the tag),
+#   attaches Unquarantine.zip to it and leaves its notes as written.
+#
+# Signing uses the pinned Apple Development certificate (the identity in
+# script/build.sh, same as canyouhearme, clocked, and sprocket), imported from
+# repository secrets MACOS_CERT_P12 (base64 of the .p12) and MACOS_CERT_PASSWORD.
+# No fallback: without them the build fails.
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    # A newer push to the same branch supersedes a build in progress; tags always finish.
+    concurrency:
+      group: build-${{ github.ref }}
+      cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # git describe needs tags for the version stamp.
+          fetch-depth: 0
+
+      # Standard Apple-certificate-on-CI dance, per GitHub's own guide:
+      # decode the .p12 secret into a fresh throwaway keychain that
+      # codesign is allowed to use without UI prompts.
+      - name: Import signing certificate
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" \
+            -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+      - name: Build and package
+        run: |
+          ./script/build.sh
+          VERSION="$(git describe --tags --match '[0-9]*.[0-9]*' --always)"
+          mkdir -p dist
+          # ditto, not zip: zip drops extended attributes and breaks the signature.
+          ditto -c -k --sequesterRsrc --keepParent build/Unquarantine.app "dist/Unquarantine-$VERSION.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Unquarantine-${{ github.sha }}
+          path: dist/*.zip
+
+  nightly:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One publish at a time, in order.
+    concurrency:
+      group: nightly
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Unquarantine-${{ github.sha }}
+          path: dist
+
+      - name: Publish nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          # A newer commit's nightly may already be out (its build finished first).
+          status=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...nightly" --jq .status 2>/dev/null || echo none)
+          if [ "$status" = ahead ]; then
+            echo "nightly is already at a newer commit, skipping"
+            exit 0
+          fi
+
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null \
+            || gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/nightly -f sha="$GITHUB_SHA" > /dev/null
+
+          ZIP=$(ls dist/*.zip)
+          cp "$ZIP" Unquarantine.zip
+          NOTES="Latest build from \`main\`, replaced on every push: $(basename "$ZIP" .zip).
+
+          Commit $GITHUB_SHA: ${COMMIT_MESSAGE%%$'\n'*}
+
+          Requires macOS 13. Not notarized: on first launch, approve it in System Settings › Privacy & Security › Open Anyway."
+
+          if gh release view nightly > /dev/null 2>&1; then
+            gh release edit nightly --prerelease --title "Nightly build" --notes "$NOTES"
+          else
+            gh release create nightly --verify-tag --prerelease --title "Nightly build" --notes "$NOTES"
+          fi
+          gh release upload nightly Unquarantine.zip --clobber
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Unquarantine-${{ github.sha }}
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PREV=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*' "$TAG^" 2>/dev/null || true)
+          if [ -n "$PREV" ]; then
+            CHANGES="Changes since $PREV:
+
+          $(git log --no-merges --format='- %s' "$PREV..$TAG")"
+          else
+            CHANGES="First release."
+          fi
+          NOTES="$CHANGES
+
+          Requires macOS 13. Not notarized: on first launch, approve it in System Settings › Privacy & Security › Open Anyway."
+          cp dist/*.zip Unquarantine.zip
+          # A release made in the GitHub UI creates the tag itself: keep its
+          # title and notes, just attach the build.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" Unquarantine.zip --clobber
+          else
+            gh release create "$TAG" Unquarantine.zip --verify-tag --latest --title "$TAG" --notes "$NOTES"
+          fi
