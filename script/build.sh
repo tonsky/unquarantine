@@ -65,6 +65,17 @@ xcrun actool "$PWD/Unquarantine.icon" \
     --enable-on-demand-resources NO --development-region en \
     --target-device mac --minimum-deployment-target 13.0 --platform macosx
 /usr/libexec/PlistBuddy -c "Merge \"$STAGING/icon-info.plist\"" "$APP/Contents/Info.plist"
+VERSION="$(git describe --tags --match '[0-9]*.[0-9]*' --always --dirty 2>/dev/null || echo dev)"
+SHORT="$(git describe --tags --match '[0-9]*.[0-9]*' --exact-match 2>/dev/null || true)"
+COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
+if [[ -n "$SHORT" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT" "$APP/Contents/Info.plist"
+fi
+if [[ -n "$COMMIT" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :GitCommit $COMMIT" "$APP/Contents/Info.plist" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :GitCommit string $COMMIT" "$APP/Contents/Info.plist"
+fi
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
 
 SIGNING_ARGS=(--force --options runtime --sign "$SIGNING_IDENTITY")
